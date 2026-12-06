@@ -8,7 +8,6 @@
   <title>Толк — помощник против мошенников</title>
   <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
-  <script src="https://js.puter.com/v2/"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">К содержимому</a>
@@ -271,19 +270,25 @@ ${police ? 'Если дело действительно существует, �
 Напишите, что именно говорят или предлагают, — и я подскажу конкретный следующий шаг.`;
 }
 
-/* ---------- ИИ без ключа — 2 варианта: Puter (сразу) + встроенный Chrome ---------- */
+/* ---------- ИИ без ключа — Pollinations (без логина) + встроенный Chrome ---------- */
 const BROWSER_AI_STORE = 'tolk-browser-ai';
-let browserReady = !!window.puter; // puter готов сразу
+let browserReady = true;
 let browserLoading = false;
 function isBrowserAIEnabled(){ try{ return localStorage.getItem(BROWSER_AI_STORE)!=='0'; }catch{ return true; } } // ВКЛ по умолчанию
-// 1) Puter.js — бесплатный GPT без ключа/регистрации, работает на GitHub Pages
+// 1) Pollinations — бесплатный, без ключа и без логина, работает на GitHub Pages
 async function tryPuterAI(messages){
   if(!isBrowserAIEnabled()) return null;
-  if(!window.puter?.ai?.chat) return null;
-  const sys = 'You are Tolk, calm anti-scam helper from USA (English company), you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords/card numbers.';
+  const sys = "You are Tolk, calm anti-scam helper. TOPIC LOCK: you ONLY help with fraud/scam/phishing/bank/police impersonation/remote access/investment scams. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords. If off-topic, politely refuse: Я помогаю только с вопросами про мошенничество и безопасность. Опишите звонок, сообщение или ссылку — подскажу что делать.";
   const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role, content:m.content}));
-  const res = await puter.ai.chat([{role:'system',content:sys}, ...hist], {model:'gpt-4o-mini'});
-  const txt = res?.message?.content || res?.toString?.() || '';
+  const res = await fetch('https://text.pollinations.ai/openai', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({model:'openai', messages:[{role:'system',content:sys}, ...hist], seed: 42, temperature: 0.4}),
+    signal: AbortSignal.timeout(20000)
+  });
+  if(!res.ok) throw new Error('pollinations fail');
+  const data = await res.json();
+  const txt = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || '';
   if(txt) return txt.trim();
   return null;
 }
@@ -292,7 +297,7 @@ async function tryBuiltInAI(messages){
   try{
     const ai = self.ai || self.LanguageModel || navigator.ai;
     if(!ai) return null;
-    const sys = 'You are Tolk, calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
+    const sys = "You are Tolk, calm anti-scam helper. TOPIC LOCK: you ONLY help with fraud/scam/phishing/bank/police impersonation/remote access/investment scams. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords. If off-topic, politely refuse: Я помогаю только с вопросами про мошенничество и безопасность. Опишите звонок, сообщение или ссылку — подскажу что делать.";
     const hist = messages.filter(m=>!m.error).slice(-10).map(m=> (m.role==='user'?'Пользователь: ':'Помощник: ')+m.content).join('\\n');
     let session=null;
     if(ai.languageModel?.create) session=await ai.languageModel.create({systemPrompt: sys});
@@ -312,7 +317,7 @@ async function tryBrowserAI(messages){
   // пробуем сначала Puter (без скачки), потом встроенный
   try{ const a=await tryPuterAI(messages); if(a) return a; }catch(e){ console.warn('puter fail',e); }
   try{ const b=await tryBuiltInAI(messages); if(b) return b; }catch(e){}
-  const sys = 'You are Tolk, a calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
+  const sys = "You are Tolk, calm anti-scam helper. TOPIC LOCK: you ONLY help with fraud/scam/phishing/bank/police impersonation/remote access/investment scams. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords. If off-topic, politely refuse: Я помогаю только с вопросами про мошенничество и безопасность. Опишите звонок, сообщение или ссылку — подскажу что делать.";
   const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role,content:m.content}));
   const res = await browserEngine.chat.completions.create({ messages:[{role:'system',content:sys},...hist], temperature:0.4, max_tokens:600 });
   return res?.choices?.[0]?.message?.content?.trim() || null;
@@ -327,7 +332,7 @@ async function tryAI(messages){
   const ai = getAI();
   if(!ai?.key) return null;
   const base = (ai.base||'https://api.openai.com/v1').replace(/\/$/,'');
-  const sys = 'You are Tolk, a calm anti-scam helper. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords/card numbers.';
+  const sys = "You are Tolk, calm anti-scam helper. TOPIC LOCK: you ONLY help with fraud/scam/phishing/bank/police impersonation/remote access/investment scams. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords. If off-topic, politely refuse: Я помогаю только с вопросами про мошенничество и безопасность. Опишите звонок, сообщение или ссылку — подскажу что делать.";
   const hist = messages.filter(m=>!m.error).slice(-12).map(m=>({role:m.role,content:m.content}));
 
   // Google Gemini native format
@@ -446,7 +451,7 @@ function stopAnswer(){
 
 /* ---------- Диалоги ---------- */
 function showDialog(title,html){ const m=$('#modal'); m.innerHTML=`<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Закрыть">${icon('close')}</button></div>${html}`; m.showModal(); }
-function browserAIStatus(){ if(window.puter?.ai) return 'ИИ без ключа готов ✓ (Puter + встроенный)'; if(isBrowserAIEnabled()) return 'ИИ в браузере включен'; return 'ИИ выключен — встроенный помощник'; }
+function browserAIStatus(){ if(isBrowserAIEnabled()) return 'ИИ без ключа готов ✓ (Pollinations, без логина)'; return 'ИИ выключен — встроенный помощник'; }
 const AI_PRESETS = {
   gemini: { base:'https://generativelanguage.googleapis.com', model:'gemini-2.0-flash', name:'Google Gemini — бесплатно, без карты' },
   github: { base:'https://models.github.ai/inference', model:'openai/gpt-4o-mini', name:'GitHub Models — бесплатно' },
@@ -461,8 +466,8 @@ function settings(){
 
     <div class="ai-box" style="border:2px solid #214c38;background:#e8f0de">
       <strong>✨ Вариант 1 — без ключа (работает сразу)</strong>
-      <p class="ai-hint">Английский ИИ (США) через Puter.js — без скачивания, без регистрации, без ключа. Работает прямо в браузере посетителя. Знает русский идеально (gpt-4o-mini).</p>
-      <div style="font-size:12px;color:#5a6b4a;margin:8px 0">Статус: <b>${window.puter?.ai ? 'готов ✓' : 'загрузка...'}</b> ${isBrowserAIEnabled()?'включен':'выключен'}</div>
+      <p class="ai-hint">Английский ИИ через Pollinations (США) — без скачивания, без регистрации и без логина. Работает сразу у всех посетителей. Знает русский идеально.</p>
+      <div style="font-size:12px;color:#5a6b4a;margin:8px 0">Статус: <b>готов ✓ без логина</b> ${isBrowserAIEnabled()?'включен':'выключен'}</div>
       <div class="dialog-buttons">
         ${isBrowserAIEnabled()
           ? `<button class="secondary-button" data-action="disable-browser-ai">Выключить ИИ браузера</button><span style="font-size:12px;color:#5a6b4a;align-self:center">✓ Активен без скачки</span>`
