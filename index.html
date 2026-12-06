@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f8f9f6">
+  <meta name="description" content="Подозрительный звонок или сообщение? Опишите ситуацию своими словами. Толк подскажет, что делать сейчас.">
+  <title>Толк — помощник против мошенников</title>
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">К содержимому</a>
+  <div id="app"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal"></dialog>
+
+<script>
+/* ============================================================
+   ТОЛК — помощник против мошенников
+   Работает без сервера: откройте index.html в браузере.
+   Ответчик встроен в этот файл (функция generateLocalAnswer).
+   Необязательный ИИ: ключ можно вставить в «О приложении».
+   ============================================================ */
+
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const ICONS = {
+  shield:'<path d="m12 3 8 3v6c0 5-8 9-8 9S4 17 4 12V6l8-3Z"/><path d="m8 12 3 3 5-6"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  chat:'<path d="M21 11a8 8 0 0 1-8 8H8l-5 3 1-7a8 8 0 1 1 17-4Z"/><path d="M8 9h8M8 13h5"/>',
+  phone:'<path d="m7 3-3 2c-3 5 9 17 14 14l2-3-5-3-2 2c-2-1-4-3-5-5l2-2-3-5Z"/>',
+  key:'<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9M17 17l3-3M14 14l3-3"/>',
+  money:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h3"/>',
+  lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+  settings:'<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3" fill="currentColor" stroke="none"/><circle cx="16" cy="17" r="3" fill="currentColor" stroke="none"/>',
+  stop:'<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  close:'<path d="m6 6 12 12M6 18 18 6"/>',
+  trash:'<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',
+  menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',
+  pause:'<path d="M9 5v14M15 5v14"/>',
+  refresh:'<path d="M20 4v6h-6M4 20v-6h6"/><path d="M4 9a8 8 0 0 1 14-4l2 3M4 16l2 3a8 8 0 0 0 14-4"/>'
+};
+const icon = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]||ICONS.info}</svg>`;
+
+/* ---------- Логика triage (из domain.mjs проекта) ---------- */
+const SOURCE = 'https://www.cbr.ru/information_security/pmp/';
+function triage(messages){
+  const text = (Array.isArray(messages) ? messages.filter(m=>m.role==='user').slice(-6).map(m=>m.content).join('\n') : String(messages)).normalize('NFKC').toLowerCase().replace(/[\u200b-\u200d\ufeff]/g,'');
+  const facts = text.replace(/(?:ничего\s+|ещё\s+|еще\s+|пока\s+)?не\s+(?:перев[её]л|переводил|отправил|отдал|назвал|сообщил|сказал|продиктовал|диктовал|вводил|вв[её]л|установил|скачал)\p{L}*/gu,'');
+  const sent = /(?:перев[её]л|перевела|отдал|отдала|отправил|скинул)\p{L}*[\s\S]{0,35}(?:деньг|руб|тыс|карт|им\b|ему\b|сч[её]т|₽)|деньги[\s\S]{0,20}(?:списали|ушли|отправлены)/u.test(facts);
+  const shared = /(?:назвал|назвала|сообщил|сказал|продиктовал|продиктовала|отправил|вв[её]л|ввела)\p{L}*[\s\S]{0,30}(?:код|парол|cvv|cvc)|код[\s\S]{0,50}(?:назвал|сообщил|отправил|сказал)/u.test(facts);
+  const remote = /anydesk|teamviewer|rustdesk|удал[её]нн\p{L}* доступ|демонстраци\p{L}* экран/iu.test(text);
+  const police = /полиц|мусор|мент(?:ы|ами|ов|а|ом|\b)|следовател|следак|мвд|фсб|прокуратур|правоохранител/u.test(text);
+  const safe = /(?:безопасн|защищ[её]нн|резервн)\p{L}*[»”"]?\s+сч[её]т/u.test(text);
+  const code = /код|смс|sms|парол|cvv|cvc/u.test(text);
+  const threats = /срочн|угрожа|запуг|арест|уголовн|не клад[иь]|никому не (?:говор|рассказ)|не говори/u.test(text);
+  const call = police || /звон|трубк|по телефону|банк.*(?:говор|сотрудник)|сотрудник.*банк/u.test(text);
+  if(sent) return {kind:'money',label:'Деньги уже отправлены',action:'Сразу свяжитесь с банком через официальное приложение или по номеру на карте.',detail:'Сообщите о мошенническом переводе и попросите защитить счёт. Сохраните переписку и чеки. Не платите за «возврат денег».',facts:['деньги могли быть отправлены',...(police?['звонящий представляется полицией']:[])]};
+  if(shared) return {kind:'code',label:'Доступ может быть под угрозой',action:'Прекратите общение. Откройте официальный сервис, из которого пришёл код.',detail:'Если это банковский код — немедленно свяжитесь с банком. Для другого аккаунта смените пароль с доверенного устройства и завершите чужие сеансы.',facts:['код или пароль мог быть раскрыт']};
+  if(remote) return {kind:'remote',label:'Не давайте доступ к устройству',action:'Остановите демонстрацию экрана и удалённое подключение, если они уже включены.',detail:'Не открывайте банк под контролем собеседника. Если он управлял устройством — свяжитесь с банком с другого, доверенного устройства.',facts:['упоминается удалённый доступ']};
+  if(call||safe||code) return {kind:'call',label:safe||threats||code?'Есть признаки обмана':'Сначала прервите контакт',action:call?'Сбросьте звонок. Не переводите деньги и не называйте коды.':'Не выполняйте просьбу. Не передавайте коды и не переводите деньги.',detail:police?'Представиться полицейским может любой. Проверьте обращение самостоятельно через официальный контакт ведомства, а не номер от собеседника.':'Проверьте запрос через официальное приложение или известный контакт организации. По одному описанию личность отправителя не установить.',facts:[...(police?['звонящий представляется полицией или другим ведомством']:[]),...(safe?['предлагают «безопасный счёт»']:[]),...(code?['упоминаются коды или пароли']:[]),...(threats?['возможны давление и угрозы']:[])]};
+  return null;
+}
+
+/* ---------- Встроенный ответчик (без сервера и ключей) ---------- */
+function generateLocalAnswer(messages){
+  const users = messages.filter(m=>m.role==='user');
+  const last = (users.at(-1)?.content||'').toLowerCase();
+  const all = users.map(m=>m.content).join('\n').toLowerCase();
+  const plan = triage(messages);
+  const has = re => re.test(all);
+  const isGos = has(/госуслуг/);
+  const isBank = has(/банк|банковск|карт|сч[её]т/);
+
+  if(plan?.kind==='money'){
+    return `Похоже, деньги уже ушли. Действуем быстро, но без паники — по порядку.
+
+**1. Прекратите общение** с собеседником. Не платите за «возврат денег» и не верьте обещаниям вернуть перевод за комиссию — это второй круг обмана.
+
+**2. Сразу свяжитесь с банком** — через официальное приложение или по номеру на обратной стороне карты (не по номеру, который назвал звонящий). Скажите: «был мошеннический перевод, прошу защитить счёт и рассмотреть возврат». Попросите зафиксировать обращение.
+
+**3. Сохраните доказательства:** переписку, номера телефонов, чеки, скриншоты. Не удаляйте ничего.
+
+**4. Обратитесь в полицию** с заявлением о мошенничестве — можно через дежурную часть или онлайн. Возврат денег не гарантирован, но заявление нужно банку и полиции.
+
+**5. Проверьте остальные счета** и, если называли коды или пароли, смените их с доверенного устройства.
+
+Если деньги списали сами, без вашего перевода, — тот же первый шаг: банк, блокировка, заявление. Не ждите ответа помощника, если счёт под угрозой.`;
+  }
+  if(plan?.kind==='code'){
+    if(isGos){
+      return `Код от Госуслуг уже назван — защищаем именно этот аккаунт. Сам код никому присылать нельзя.
+
+**1. Прекратите общение.** Больше ничего не называйте и не вводите по просьбе собеседника.
+
+**2. Самостоятельно откройте** официальный сайт или приложение Госуслуг (наберите адрес вручную, не по ссылке из сообщения). Войдите с доверенного устройства.
+
+**3. Смените пароль** и завершите чужие сеансы / проверьте историю входов. Включите двухфакторную аутентификацию, если ещё не включена.
+
+**4. Проверьте** профиль и заявления: нет ли лишних действий, которые вы не делали.
+
+Если код был банковский или вы ещё и деньги перевели — сначала банк по номеру на карте, затем полиция. Не сообщайте новые коды никому по телефону: настоящие сотрудники их не просят.`;
+    }
+    if(isBank){
+      return `Код уже назван — считаем, что доступ к банку под угрозой. Действуем сейчас.
+
+**1. Прекратите общение** и не называйте больше ничего.
+
+**2. Немедленно свяжитесь с банком** через официальное приложение или по номеру на карте. Скажите, что назвали код, и попросите защитить счёт, проверить операции и при необходимости заблокировать дистанционный доступ.
+
+**3. Смените пароль** от приложения банка с доверенного устройства и завершите чужие сеансы.
+
+**4. Проверьте последние операции.** Если есть списания, которых вы не делали, — сообщите банку и подайте заявление в полицию.
+
+Если код был не от банка, а от другого сервиса (почта, соцсеть, доставка) — смените пароль именно там с доверенного устройства и завершите чужие сеансы.`;
+    }
+    return `Код или пароль уже назван — защищаем тот аккаунт, из которого он пришёл.
+
+**1. Прекратите общение.** Больше ничего не называйте.
+
+**2. Откройте официальный сервис** (сайт или приложение, набрав адрес вручную) и смените пароль с доверенного устройства. Завершите чужие сеансы.
+
+**3. Включите двухфакторную аутентификацию**, если она ещё не включена.
+
+**4. Проверьте** последние действия в аккаунте: письма, покупки, изменения профиля.
+
+Важно: коды из СМС не нужны никому по телефону — ни «банку», ни «доставке», ни «полиции». Если код был банковский — дополнительно сразу свяжитесь с банком. Если уже перевели деньги — см. памятку выше: банк и полиция.`;
+  }
+  if(plan?.kind==='remote'){
+    return `Удалённый доступ — это полный контроль над устройством. Пока он включён, собеседник видит всё, что у вас на экране.
+
+**1. Отключите сейчас:** закройте программу удалённого доступа (AnyDesk, TeamViewer, RustDesk), выключите демонстрацию экрана. Если не получается — выключите интернет или перезагрузите устройство.
+
+**2. Не открывайте банк** и не вводите пароли, пока собеседник на связи.
+
+**3. Удалите** программу удалённого доступа, если вы её ставили по просьбе звонящего. Проверьте устройство антивирусом.
+
+**4. С другого, доверенного устройства** (например, телефона близкого человека или другого гаджета) свяжитесь с банком, смените пароли от банка и важных аккаунтов, завершите чужие сеансы.
+
+**5. Если собеседник уже управлял устройством** или вы что-то вводили — считайте данные скомпрометированными: банк, смена паролей, при необходимости заявление в полицию.
+
+На будущее: настоящие сотрудники никогда не просят установить программы удалённого доступа.`;
+  }
+  if(plan?.kind==='call'){
+    const police = has(/полиц|мусор|мент|следовател|мвд|фсб|прокуратур/);
+    const safeAcc = has(/безопасн.*сч[её]т|резервн.*сч[её]т/);
+    const threats = has(/срочн|арест|уголовн|не клад|никому не|не говори/);
+    let head = `Скорее всего, это обман. Пауза — лучшее, что вы можете сделать прямо сейчас.`;
+    if(police) head = `Представиться полицейским может любой. Само представление ничего не доказывает — это классический приём мошенников.`;
+    if(safeAcc) head = `«Безопасный счёт» — признак обмана. Настоящий банк никогда не просит переводить деньги на другой счёт «для защиты».`;
+    return `${head}
+
+**Что делать сейчас:**
+1. **Сбросьте звонок / прервите переписку.** Не переводите деньги, не называйте коды и пароли, не устанавливайте приложения по просьбе собеседника.
+2. **Не верьте давлению:** «срочно», «арест», «никому не говорите» — это специально, чтобы вы не успели подумать и посоветоваться.
+3. **Проверьте самостоятельно:** откройте официальное приложение банка или ведомства и найдите контакт там. Не звоните на номер, который назвал собеседник, и не переходите по его ссылкам.
+4. **Посоветуйтесь** с близкими — со стороны обман виден быстрее.
+
+${police ? 'Если дело действительно существует, вы найдёте его в официальных сервисах ведомства, а не по звонку с незнакомого номера. ' : ''}${threats ? 'Угрозы и спешка — не признак настоящих сотрудников, а способ вас запутать. ' : ''}Если вы уже что-то сделали (перевели деньги, назвали код, дали доступ) — напишите это здесь, подскажу следующий шаг.`;
+  }
+
+  /* --- Специальные сценарии без triage --- */
+  if(has(/инвест|крипт|биткоин|бирж|брокер|трейдер|доход|прибыль|вложен|депозит.*выгод|пассивн.*доход/)){
+    return `Похоже на инвестиционное мошенничество. Схема обычно такая: обещают высокий доход без риска, просят перевести деньги на «биржу» или «брокерский счёт», а вывести их потом не дают.
+
+**Что делать:**
+1. **Не переводите деньги** и не платите «комиссии за вывод» — это следующий круг обмана.
+2. **Не устанавливайте** приложения и не давайте доступ к устройству по просьбе «брокера».
+3. Проверьте организацию: есть ли у неё лицензия ЦБ? Это можно посмотреть на сайте Банка России. Настоящий брокер не пишет первым в мессенджерах с обещанием прибыли.
+4. Если деньги уже переведены — свяжитесь со своим банком, сохраните переписку и чеки, обратитесь в полицию.
+
+Если сомневаетесь — остановитесь и обсудите с близкими. Легальные инвестиции не требуют срочности и секретности.`;
+  }
+  if(has(/ссылк|переш[её]л|открыл ссылку|фишинг|сообщен.*со ссылкой/)){
+    return `Ссылка из незнакомого сообщения — частый способ кражи данных. Не вводите на таких сайтах логины, пароли и данные карты.
+
+**Что делать:**
+1. **Закройте страницу** и не переходите по ссылке ещё раз. Не скачивайте файлы из сообщения.
+2. Если вы уже ввели данные — **смените пароль** с доверенного устройства, завершите чужие сеансы. Если это был банк — сразу свяжитесь с банком.
+3. Проверьте последние операции по счёту.
+4. Заблокируйте отправителя и удалите сообщение.
+
+Правило простое: важные сервисы открывайте только сами — набрав адрес вручную или через официальное приложение.`;
+  }
+  if(has(/скачал|установил|приложен|apk|программ/)){
+    return `Установка приложений по просьбе незнакомца — опасный шаг: под видом «защиты» или «банка» ставят вредоносное приложение.
+
+**Что делать:**
+1. **Не открывайте банк** и не вводите пароли, пока приложение установлено.
+2. **Удалите** только что установленное приложение, если ставили его по просьбе звонящего.
+3. Проверьте устройство антивирусом. С другого устройства смените пароли от банка и важных аккаунтов.
+4. Если уже вводили данные — свяжитесь с банком и проверьте операции.
+
+Настоящий банк никогда не просит ставить приложения по ссылке из сообщения или звонка. Скачивайте только из официальных магазинов приложений.`;
+  }
+  if(has(/родствен|мама|папа|сын|дочь|в беде|авария|больниц|задержан/)){
+    return `Сообщение «родственник в беде, нужны деньги срочно» — одна из самых частых схем. Мошенники специально давят на эмоции и торопят.
+
+**Что делать:**
+1. **Не переводите деньги** сразу. Сделайте паузу.
+2. **Позвоните родственнику сами** на известный номер (не на номер из сообщения). Если не отвечает — позвоните другим близким.
+3. Проверьте информацию через независимый источник: позвоните в больницу, в полицию по официальному номеру.
+4. Не сообщайте никому коды из СМС — их часто просят «для подтверждения».
+
+Если родственник действительно в беде, он поймёт паузу в 10 минут. Мошенник — нет, ему нужна спешка.`;
+  }
+  if(has(/доставк|авито|вайлдберриз|озон|курьер|заказ.*приш|товар.*прода/)){
+    return `Похоже на мошенничество с доставкой или продажей. Типичный приём: просят продиктовать код из СМС «для подтверждения» — на деле это код для входа в ваш аккаунт или банк.
+
+**Что делать:**
+1. **Не называйте код из СМС никому** — ни покупателю, ни «курьеру», ни «поддержке». Код нужен только вам.
+2. Не переводите деньги «за доставку» или «страховку» по просьбе собеседника.
+3. Общайтесь только внутри официального приложения площадки (Авито, Wildberries, Ozon), не переходите в мессенджеры по просьбе собеседника.
+4. Если код уже назван — смените пароль от аккаунта и завершите чужие сеансы. Если код был банковский — сразу в банк.
+
+Если сомневаетесь — напишите, что именно просят сделать, разберёмся вместе.`;
+  }
+  if(has(/кредит|займ|оформ.*кредит|одобрен.*кредит/)){
+    return `«Одобренный кредит» или «оформление займа» по звонку — частая схема. Настоящий банк не оформляет кредиты по звонку с незнакомого номера и не просит переводить деньги «для одобрения».
+
+**Что делать:**
+1. **Не переводите деньги** за «страховку», «комиссию» или «резерв» — это обман.
+2. **Не называйте коды и пароли**, не устанавливайте приложения по просьбе собеседника.
+3. Проверьте кредиты и займы самостоятельно: откройте официальное приложение банка или БКИ (бюро кредитных историй) и посмотрите, нет ли оформленных на вас кредитов.
+4. Если кто-то уже оформил кредит на вас — свяжитесь с банком и подайте заявление в полицию.
+
+Если звонок был от вашего банка — перезвоните сами по номеру на карте и уточните.`;
+  }
+  if(has(/привет|здравствуй|добрый|доброе|хай|салют/) && last.length < 40){
+    return `Здравствуйте! Я рядом, разберёмся спокойно, без спешки.
+
+Опишите, пожалуйста, что происходит — своими словами, как есть. Особенно важно:
+1. **Кто** обращается — звонок, сообщение, соцсеть?
+2. **Что просит** сделать — деньги, код, установить приложение, перейти по ссылке?
+3. **Что вы уже сделали** — перевели, назвали код, дали доступ, или пока ничего?
+
+Можно начать с фразы: «Мне звонят и говорят, что…». Я подскажу, что делать прямо сейчас.`;
+  }
+  if(has(/спасибо|благодар|понял|поняла|хорошо/)){
+    return `Рад помочь. Главное — не торопитесь и не продолжайте подозрительный контакт ради проверки.
+
+Если ситуация изменится (попросят деньги, код или доступ) — напишите сюда, разберёмся. И помните: пауза и проверка через официальный контакт всегда безопаснее спешки.
+
+Берегите себя.`;
+  }
+  if(has(/не знаю|сомнева|подозр|странн|похоже.*мошен|развод/)){
+    return `Сомнение — уже хороший сигнал остановиться. Давайте разберёмся по шагам.
+
+Расскажите, пожалуйста:
+1. **Кто** обращается — звонок, СМС, мессенджер, соцсеть?
+2. **Что просит** — деньги, код из СМС, установить приложение, перейти по ссылке, дать доступ к экрану?
+3. **Что вы уже сделали** — ничего пока, или уже перевели / назвали код / установили?
+
+Пока вы пишете, держите простое правило: **не переводите деньги, не называйте коды и не устанавливайте ничего по просьбе незнакомца**. Проверять нужно через официальное приложение или известный контакт — не по номеру и ссылке от собеседника.`;
+  }
+
+  return `Пока недостаточно сведений, чтобы точно оценить ситуацию. Не переживайте — уточним вместе, без спешки.
+
+Ответьте, пожалуйста, на три вопроса:
+1. **Кто обращается** — звонок, сообщение, мессенджер? Представляется банком, полицией, доставкой?
+2. **Что просит сделать** — перевести деньги, назвать код, установить приложение, перейти по ссылке?
+3. **Что вы уже сделали** — пока ничего, или уже перевели / назвали код / дали доступ?
+
+А пока действует простое правило безопасности: **сделайте паузу, не переводите деньги, не называйте коды из СМС и не устанавливайте приложения по просьбе собеседника**. Проверяйте обращение только через официальное приложение или известный контакт организации.
+
+Напишите, что именно говорят или предлагают, — и я подскажу конкретный следующий шаг.`;
+}
+
+/* ---------- Необязательный ИИ (OpenAI-совместимый API) ---------- */
+const AI_STORE = 'tolk-ai-settings';
+function getAI(){ try{ return JSON.parse(localStorage.getItem(AI_STORE)||'null'); }catch{ return null; } }
+async function tryAI(messages){
+  const ai = getAI();
+  if(!ai?.key) return null;
+  const base = (ai.base||'https://api.openai.com/v1').replace(/\/$/,'');
+  const sys = 'Вы — Толк, спокойный помощник против мошенников. Отвечайте по-русски, коротко и по шагам: что делать сейчас, что не делать, когда обращаться в банк и полицию. Не придумывайте факты, не называйте себя нейросетью, если не спросили. Никогда не просите прислать коды, пароли и номера карт.';
+  const res = await fetch(base+'/chat/completions',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+ai.key},
+    body: JSON.stringify({model: ai.model||'gpt-4o-mini', messages:[{role:'system',content:sys},...messages.filter(m=>!m.error).slice(-12).map(m=>({role:m.role,content:m.content}))], temperature:0.3}),
+    signal: AbortSignal.timeout(25000)
+  });
+  if(!res.ok) throw new Error('ИИ недоступен, отвечаю по встроенным правилам.');
+  const data = await res.json();
+  return data?.choices?.[0]?.message?.content?.trim() || null;
+}
+
+/* ---------- Состояние и хранение ---------- */
+const STORE = 'tolk-antiscam-v3';
+function restore(){ try{ const d=JSON.parse(localStorage.getItem(STORE)||'{}'); return d&&typeof d==='object'?d:{}; }catch{ return {}; } }
+const saved = restore();
+const cases = Array.isArray(saved.cases) ? saved.cases.filter(c=>/^[a-f\d-]{36}$/i.test(c.id)&&Array.isArray(c.messages)).slice(0,12).map(c=>({ ...c, messages: c.messages.filter(m=>['user','assistant'].includes(m.role)&&typeof m.content==='string'&&/^[a-f\d-]{36}$/i.test(m.id)).slice(-30).map(m=> m.pending ? { ...m, pending:false, error:true, content: m.content||'Ответ прерван. Нажмите «Повторить запрос».' } : { ...m, pending:false }) })) : [];
+const state = { cases, active: cases.some(c=>c.id===saved.active)?saved.active:null, busy:false, timer:null, mobile:false, draft:'', storageWarning:false };
+const current = () => state.cases.find(c=>c.id===state.active);
+let toastTimer;
+function toast(t){ $('#toast').textContent=t; $('#toast').classList.add('show'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),3500); }
+function save(){ try{ localStorage.setItem(STORE, JSON.stringify({cases:state.cases,active:state.active})); }catch{ if(!state.storageWarning) toast('Браузер не разрешает сохранение. Диалог доступен до закрытия страницы.'); state.storageWarning=true; } }
+
+/* ---------- Рендер (структура — как в исходном проекте) ---------- */
+function render(){
+  const hasMessages = Boolean(current()?.messages.length);
+  $('#app').innerHTML = `<div class="shell"><button class="backdrop ${state.mobile?'visible':''}" data-action="menu" aria-label="Закрыть меню"></button>
+    <aside class="sidebar ${state.mobile?'open':''}" aria-label="Ваши разборы"><a class="brand" href="#" data-action="new"><span class="brand-mark"><i></i><i></i><i></i><i></i></span><span>толк<span class="brand-caption">против мошенников</span></span></a>
+      <button class="new-case" data-action="new">${icon('plus')}Новый разбор</button><div class="history-label">ВАШИ РАЗБОРЫ</div><nav class="history" aria-label="История разборов">${state.cases.length?state.cases.map(c=>`<button class="history-item ${c.id===state.active?'active':''}" data-case="${c.id}" title="${esc(c.title)}">${icon('chat')}<span>${esc(c.title)}</span></button>`).join(''):'<p class="history-empty">Здесь появятся<br>ваши разговоры.</p>'}</nav>
+      <div class="side-bottom"><button class="emergency-link" data-action="emergency">${icon('info')}Уже передал данные</button><button class="side-settings" data-action="settings">${icon('settings')}О приложении</button><div class="local-note">${icon('lock')}Работает на вашем компьютере.<br>Без регистрации и облака.</div><div class="side-version">ТОЛК / АНТИМОШЕННИК</div></div>
+    </aside><div class="workspace"><header class="topbar"><div class="row"><button class="icon-button mobile-menu" data-action="menu" aria-label="Открыть меню" aria-expanded="${state.mobile}">${icon('menu')}</button><span>Разбор ситуации</span><span class="header-separator">/</span><span class="header-subtitle">Без спешки и давления</span></div><button class="engine-status ready" data-action="settings" id="engine-status"><span class="status-dot"></span><span>Помощник готов</span></button></header>
+    <main id="main" tabindex="-1" class="main ${hasMessages?'in-chat':''}">${hasMessages?conversation():welcome()}${composer(hasMessages)}<div class="fine-print">${icon('lock')}Не присылайте коды, пароли и полные номера карт.</div>${hasMessages?'':`<div class="home-foot"><span>Решение можно принять после паузы.</span><button data-action="privacy">Как хранятся данные</button></div>`}</main></div></div>`;
+  bindComposer();
+}
+function welcome(){
+  return `<section class="welcome"><div class="intro-symbol">${icon('pause')}</div><div class="eyebrow">СНАЧАЛА ПАУЗА. ПОТОМ РЕШЕНИЕ.</div><h1>Что-то похоже<br>на <span>мошенничество?</span></h1><p>Опишите, что происходит. Своими словами.<br>Разберёмся, что делать прямо сейчас.</p></section>`;
+}
+function composer(inChat){
+  return `<div class="compose-wrap"><form id="chat-form" class="composer">${inChat?'':'<label class="compose-label" for="message-input">Что вам говорят или предлагают?</label>'}<textarea id="message-input" rows="${inChat?2:3}" maxlength="6000" placeholder="${inChat?'Дополните ситуацию или задайте вопрос…':'Мне звонят, представляются полицией и говорят, что на меня оформили кредит…'}" aria-label="Опишите ситуацию" required>${esc(state.draft)}</textarea><div class="compose-bottom"><span>${inChat?'Enter — отправить · Shift + Enter — новая строка':'Можно без терминов. Просто как есть.'}</span><button id="send-button" class="send-button ${state.busy?'stop':''}" type="${state.busy?'button':'submit'}" ${state.busy?'data-action="stop"':''}>${state.busy?`${icon('stop')}Остановить`:inChat?'Отправить':'Разобрать ситуацию'}</button></div></form>${inChat?'':`<div class="examples"><div class="examples-label">ИЛИ ВОТ ТАК</div><div class="example-grid">${[['phone','Представляются полицией','Мне звонят, мусорами представляются. Говорят, что я замешан в уголовном деле. Что делать?'],['key','Просят код из СМС','Позвонили из доставки и просят продиктовать код из СМС. Можно говорить?'],['money','Уже перевёл деньги','Я уже перевёл деньги мошенникам. Что делать прямо сейчас?']].map(([s,t,p])=>`<button class="example" data-prompt="${esc(p)}">${icon(s)}<span>${t}</span></button>`).join('')}</div></div>`}</div>`;
+}
+function conversation(){
+  const c = current(), users = c.messages.filter(m=>m.role==='user');
+  const plan = triage(c.messages), lastUser = users.at(-1)?.id;
+  return `<section class="conversation" aria-label="Диалог с помощником" aria-live="polite">${c.messages.map(m=>`${message(m)}${m.id===lastUser&&plan?`<aside class="first-aid"><div class="aid-label">${icon('shield')}Сначала — для безопасности <span>Памятка, не ответ помощника</span></div><p>${plan.action}</p><details><summary>Почему это важно</summary><div>${plan.detail} <a href="${SOURCE}" target="_blank" rel="noopener noreferrer">Рекомендации Банка России</a></div></details></aside>`:''}`).join('')}</section>`;
+}
+function pretty(t){ return esc(t).replace(/\*\*([^*\\n]+)\*\*/g,'<strong>$1</strong>'); }
+function message(m){
+  if(m.role==='user') return `<article class="message user"><div class="user-bubble">${esc(m.content)}</div></article>`;
+  return `<article class="message assistant" data-message="${m.id}"><div class="assistant-heading"><span class="assistant-symbol">${icon('shield')}</span><strong>Толк</strong><span class="answer-source">${m.error?'Ответ не получен':'Встроенный помощник'}</span></div><div class="answer-content ${m.error?'error':''}">${m.content?pretty(m.content):'<span class="typing"><i></i><i></i><i></i></span><span class="waiting-text">Разбираюсь в ситуации…</span>'}</div><div class="answer-bottom">${m.error&&!state.busy?`<button class="retry" data-action="retry">${icon('refresh')}Повторить запрос</button>`:m.stopped?'<span>Ответ остановлен</span>':m.pending?'':'<span>Помощник может ошибаться. Не продолжайте подозрительный контакт ради проверки.</span>'}</div></article>`;
+}
+function bindComposer(){
+  $('#chat-form')?.addEventListener('submit',e=>{e.preventDefault(); const t=$('#message-input').value.trim(); if(t) send(t);});
+  $('#message-input')?.addEventListener('input',e=>{state.draft=e.target.value; e.target.style.height='auto'; e.target.style.height=Math.min(e.target.scrollHeight,180)+'px';});
+  $('#message-input')?.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault(); if(!state.busy) e.target.form.requestSubmit();}});
+}
+function updateAnswer(m){
+  const el=document.querySelector(`[data-message="${m.id}"]`); if(!el) return;
+  const c=el.querySelector('.answer-content'); c.innerHTML=pretty(m.content); c.classList.toggle('error',Boolean(m.error));
+}
+
+/* ---------- Отправка ---------- */
+async function send(text, retry=false){
+  if(state.busy) return toast('Сначала дождитесь ответа или остановите его.');
+  if(!retry&&!text.trim()) return;
+  let c=current();
+  if(!c){ c={id:crypto.randomUUID(),title:text.slice(0,48),messages:[],created:Date.now()}; state.cases.unshift(c); state.cases=state.cases.slice(0,12); state.active=c.id; }
+  if(retry){ if(c.messages.at(-1)?.role==='assistant') c.messages.pop(); }
+  else c.messages.push({id:crypto.randomUUID(),role:'user',content:text.slice(0,6000)});
+  state.draft='';
+  const history=c.messages.filter(m=>!m.error).slice(-12).map(({role,content})=>({role,content}));
+  const answer={id:crypto.randomUUID(),role:'assistant',content:'',pending:true};
+  c.messages.push(answer);
+  state.busy=true; save(); render();
+  requestAnimationFrame(()=>$('.first-aid')?.scrollIntoView({behavior:'smooth',block:'center'}));
+  try{
+    let result=null;
+    try{ result=await tryAI(history); }catch{ result=null; }
+    if(!result){
+      await new Promise(r=>{ state.timer=setTimeout(r,700); });
+      result=generateLocalAnswer(history);
+    }
+    answer.content=result;
+  }catch(error){
+    answer.content=(answer.content?answer.content+'\n\n':'')+'Не удалось получить ответ. Попробуйте ещё раз.';
+    answer.error=true;
+  }finally{
+    answer.pending=false; state.busy=false; state.timer=null; save();
+    const pos=window.scrollY; render(); window.scrollTo({top:pos});
+    $('#message-input')?.focus({preventScroll:true});
+  }
+}
+function stopAnswer(){
+  if(state.timer){ clearTimeout(state.timer); state.timer=null; }
+  const c=current(); const a=c?.messages.at(-1);
+  if(a?.role==='assistant'&&a.pending){ a.pending=false; a.stopped=true; a.content=a.content||'Генерация остановлена.'; }
+  state.busy=false; save(); render();
+}
+
+/* ---------- Диалоги ---------- */
+function showDialog(title,html){ const m=$('#modal'); m.innerHTML=`<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Закрыть">${icon('close')}</button></div>${html}`; m.showModal(); }
+function settings(){
+  const ai=getAI()||{};
+  showDialog('Помощник, который рядом.', `
+    <div class="dialog-status"><span class="status-dot ready"></span><strong>Помощник готов</strong><span>Встроенный ответчик</span></div>
+    <p>Толк работает прямо в браузере, без сервера и интернета. Ответы даёт встроенный помощник по правилам безопасности — он не устанавливает личность звонящего и не проверяет ссылки по базам.</p>
+    <div class="ai-box">
+      <strong>Необязательный ИИ</strong>
+      <p class="ai-hint">Если хотите, подключите свой ключ OpenAI-совместимого API. Без ключа всё работает как обычно. Ключ хранится только в этом браузере.</p>
+      <label>API-ключ<input id="ai-key" type="password" autocomplete="off" placeholder="sk-…" value="${esc(ai.key||'')}"></label>
+      <label>Адрес API<input id="ai-base" type="text" placeholder="https://api.openai.com/v1" value="${esc(ai.base||'https://api.openai.com/v1')}"></label>
+      <label>Модель<input id="ai-model" type="text" placeholder="gpt-4o-mini" value="${esc(ai.model||'gpt-4o-mini')}"></label>
+      <div class="dialog-buttons"><button class="send-button" data-action="save-ai">Сохранить</button><button class="secondary-button" data-action="clear-ai">Отключить ИИ</button></div>
+    </div>
+    <div class="dialog-buttons"><button class="secondary-button" data-action="privacy">${icon('lock')}О данных</button><button class="secondary-button" data-action="clear">${icon('trash')}Удалить разборы</button></div>`);
+}
+document.addEventListener('click',e=>{
+  const skip=e.target.closest('.skip-link'); if(skip){e.preventDefault(); $('#main').focus(); return;}
+  const t=e.target.closest('[data-action],[data-prompt],[data-case]'); if(!t) return;
+  if(t.dataset.prompt){ $('#modal').close(); send(t.dataset.prompt); return; }
+  if(t.dataset.case){ if(state.busy) return toast('Остановите ответ, чтобы открыть другой разбор.'); state.active=t.dataset.case; state.mobile=false; state.draft=''; save(); render(); window.scrollTo({top:0}); return; }
+  const a=t.dataset.action;
+  if(a==='new'){e.preventDefault(); if(state.busy) return toast('Остановите текущий ответ, чтобы начать новый разбор.'); state.active=null; state.draft=''; state.mobile=false; save(); render(); window.scrollTo({top:0}); $('#message-input').focus();}
+  if(a==='menu'){state.mobile=!state.mobile; $('.sidebar').classList.toggle('open',state.mobile); $('.backdrop').classList.toggle('visible',state.mobile); $('.mobile-menu').setAttribute('aria-expanded',state.mobile);}
+  if(a==='stop') stopAnswer();
+  if(a==='retry') send('',true);
+  if(a==='close-dialog') $('#modal').close();
+  if(a==='settings') settings();
+  if(a==='save-ai'){ const v={key:$('#ai-key').value.trim(),base:$('#ai-base').value.trim(),model:$('#ai-model').value.trim()}; if(v.key){localStorage.setItem(AI_STORE,JSON.stringify(v)); toast('ИИ подключён.');} else {localStorage.removeItem(AI_STORE); toast('ИИ отключён, работает встроенный помощник.');} $('#modal').close(); }
+  if(a==='clear-ai'){ localStorage.removeItem(AI_STORE); toast('ИИ отключён.'); $('#modal').close(); }
+  if(a==='privacy') showDialog('Разговор остаётся у вас.','<p>Разборы сохраняются только в этом браузере, на этом компьютере. Они не зашифрованы: на общем компьютере используйте отдельный профиль.</p><p>Нет аналитики, внешних шрифтов и отправки переписки в облако. Если подключён необязательный ИИ, последние сообщения отправляются только на указанный вами API.</p><button class="secondary-button" data-action="clear">Удалить все разборы</button>');
+  if(a==='clear') showDialog('Удалить разборы?','<p>Вся история будет удалена из браузера. Отменить это действие нельзя.</p><div class="dialog-buttons"><button class="secondary-button" data-action="close-dialog">Отмена</button><button class="send-button" data-action="confirm-clear">Удалить</button></div>');
+  if(a==='confirm-clear'){ if(state.timer) clearTimeout(state.timer); state.cases=[]; state.active=null; state.draft=''; state.busy=false; save(); $('#modal').close(); render(); toast('История удалена.'); }
+  if(a==='emergency') showDialog('Если уже что-то произошло',`<p>Прекратите общение с подозрительным собеседником. Что произошло?</p><div class="emergency-options"><button data-prompt="Я уже назвал код из СМС. Что сделать прямо сейчас?">${icon('key')}Назвал код или пароль</button><button data-prompt="Я уже перевёл деньги мошенникам. Что делать прямо сейчас?">${icon('money')}Отправил деньги</button><button data-prompt="По просьбе звонящего я установил AnyDesk и дал доступ к экрану. Что делать?">${icon('phone')}Дал доступ к устройству</button></div><p class="dialog-small">Если деньги или доступ к банку под угрозой — сразу свяжитесь с банком самостоятельно, не ожидая ответа помощника.</p>`);
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.mobile){state.mobile=false; $('.sidebar').classList.remove('open'); $('.backdrop').classList.remove('visible'); $('.mobile-menu').setAttribute('aria-expanded','false');}});
+render();
+</script>
+</body>
+</html>
