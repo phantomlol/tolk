@@ -8,6 +8,7 @@
   <title>Толк — помощник против мошенников</title>
   <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
+  <script type="importmap">{"imports":{"@mlc-ai/web-llm":"https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/lib/index.min.js"}}</script>
 </head>
 <body>
   <a class="skip-link" href="#main">К содержимому</a>
@@ -270,18 +271,74 @@ ${police ? 'Если дело действительно существует, �
 Напишите, что именно говорят или предлагают, — и я подскажу конкретный следующий шаг.`;
 }
 
-/* ---------- Необязательный ИИ (OpenAI-совместимый API) ---------- */
+/* ---------- ИИ в браузере — без ключа, без регистрации (Variant 1) ---------- */
+const BROWSER_AI_STORE = 'tolk-browser-ai';
+const BROWSER_MODEL = 'SmolLM2-1.7B-Instruct-q4f16_1-MLC'; // Microsoft/English, знает русский, ~900MB, быстрый. Можно заменить на Phi-3-mini-4k-instruct-q4f16_1-MLC
+let browserEngine = null, browserReady = false, browserLoading = false;
+function isBrowserAIEnabled(){ try{ return localStorage.getItem(BROWSER_AI_STORE)==='1'; }catch{ return false; } }
+async function initBrowserAI(){
+  if(browserReady || browserLoading) return;
+  browserLoading = true;
+  toast('Скачиваю ИИ в браузер (~900МБ, 1 раз)...');
+  try{
+    const { CreateMLCEngine } = await import('@mlc-ai/web-llm');
+    browserEngine = await CreateMLCEngine(BROWSER_MODEL, {
+      initProgressCallback: p => {
+        const pct = Math.round((p.progress||0)*100);
+        const bar = document.getElementById('browser-ai-progress');
+        const txt = document.getElementById('browser-ai-text');
+        if(bar) bar.style.width = pct+'%';
+        if(txt) txt.textContent = p.text || ('Загрузка '+pct+'%');
+        if(pct>=100) toast('ИИ готов — теперь отвечает умно без ключа!');
+      }
+    });
+    browserReady = true; toast('ИИ в браузере готов ✓');
+  }catch(e){
+    toast('Не удалось загрузить ИИ браузера. Работает встроенный помощник.');
+    console.error(e);
+  }finally{ browserLoading=false; render(); }
+}
+async function tryBrowserAI(messages){
+  if(!isBrowserAIEnabled()) return null;
+  if(!browserReady){
+    if(!browserLoading) initBrowserAI();
+    return null; // пока качается — ответит локальный помощник, в след. сообщении уже ИИ
+  }
+  const sys = 'You are Tolk, a calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
+  const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role,content:m.content}));
+  const res = await browserEngine.chat.completions.create({ messages:[{role:'system',content:sys},...hist], temperature:0.4, max_tokens:600 });
+  return res?.choices?.[0]?.message?.content?.trim() || null;
+}
+// Автозапуск если включал раньше
+if(isBrowserAIEnabled()) setTimeout(initBrowserAI, 1200);
+
+/* ---------- Необязательный облачный ИИ (с ключом) ---------- */
 const AI_STORE = 'tolk-ai-settings';
 function getAI(){ try{ return JSON.parse(localStorage.getItem(AI_STORE)||'null'); }catch{ return null; } }
+// Поддерживаем и OpenAI-совместимые, и Google Gemini напрямую
 async function tryAI(messages){
   const ai = getAI();
   if(!ai?.key) return null;
   const base = (ai.base||'https://api.openai.com/v1').replace(/\/$/,'');
-  const sys = 'Вы — Толк, спокойный помощник против мошенников. Отвечайте по-русски, коротко и по шагам: что делать сейчас, что не делать, когда обращаться в банк и полицию. Не придумывайте факты, не называйте себя нейросетью, если не спросили. Никогда не просите прислать коды, пароли и номера карт.';
+  const sys = 'You are Tolk, a calm anti-scam helper. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords/card numbers.';
+  const hist = messages.filter(m=>!m.error).slice(-12).map(m=>({role:m.role,content:m.content}));
+
+  // Google Gemini native format
+  if(base.includes('generativelanguage.googleapis.com')){
+    const model = ai.model||'gemini-2.0-flash';
+    const url = base + '/v1beta/models/' + model + ':generateContent?key=' + ai.key;
+    const contents = [{role:'user',parts:[{text: sys}]}].concat(hist.map(m=> ({role: m.role==='assistant'?'model':'user', parts:[{text:m.content}]})));
+    const res = await fetch(url,{method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({contents}), signal: AbortSignal.timeout(25000)});
+    if(!res.ok) throw new Error('Gemini недоступен, отвечаю по встроенным правилам.');
+    const data = await res.json();
+    return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+  }
+
+  // OpenAI-совместимые: GitHub Models, Groq, OpenRouter, Together и т.д.
   const res = await fetch(base+'/chat/completions',{
     method:'POST',
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+ai.key},
-    body: JSON.stringify({model: ai.model||'gpt-4o-mini', messages:[{role:'system',content:sys},...messages.filter(m=>!m.error).slice(-12).map(m=>({role:m.role,content:m.content}))], temperature:0.3}),
+    body: JSON.stringify({model: ai.model||'gpt-4o-mini', messages:[{role:'system',content:sys},...hist], temperature:0.3}),
     signal: AbortSignal.timeout(25000)
   });
   if(!res.ok) throw new Error('ИИ недоступен, отвечаю по встроенным правилам.');
@@ -325,7 +382,8 @@ function conversation(){
 function pretty(t){ return esc(t).replace(/\*\*([^*\\n]+)\*\*/g,'<strong>$1</strong>'); }
 function message(m){
   if(m.role==='user') return `<article class="message user"><div class="user-bubble">${esc(m.content)}</div></article>`;
-  return `<article class="message assistant" data-message="${m.id}"><div class="assistant-heading"><span class="assistant-symbol">${icon('shield')}</span><strong>Толк</strong><span class="answer-source">${m.error?'Ответ не получен':'Встроенный помощник'}</span></div><div class="answer-content ${m.error?'error':''}">${m.content?pretty(m.content):'<span class="typing"><i></i><i></i><i></i></span><span class="waiting-text">Разбираюсь в ситуации…</span>'}</div><div class="answer-bottom">${m.error&&!state.busy?`<button class="retry" data-action="retry">${icon('refresh')}Повторить запрос</button>`:m.stopped?'<span>Ответ остановлен</span>':m.pending?'':'<span>Помощник может ошибаться. Не продолжайте подозрительный контакт ради проверки.</span>'}</div></article>`;
+  const src = m.browser ? 'ИИ в браузере' : m.cloud ? 'Облачный ИИ' : 'Встроенный помощник';
+  return `<article class="message assistant" data-message="${m.id}"><div class="assistant-heading"><span class="assistant-symbol">${icon('shield')}</span><strong>Толк</strong><span class="answer-source">${m.error?'Ответ не получен':src}</span></div><div class="answer-content ${m.error?'error':''}">${m.content?pretty(m.content):'<span class="typing"><i></i><i></i><i></i></span><span class="waiting-text">Разбираюсь в ситуации…</span>'}</div><div class="answer-bottom">${m.error&&!state.busy?`<button class="retry" data-action="retry">${icon('refresh')}Повторить запрос</button>`:m.stopped?'<span>Ответ остановлен</span>':m.pending?'':'<span>Помощник может ошибаться. Не продолжайте подозрительный контакт ради проверки.</span>'}</div></article>`;
 }
 function bindComposer(){
   $('#chat-form')?.addEventListener('submit',e=>{e.preventDefault(); const t=$('#message-input').value.trim(); if(t) send(t);});
@@ -354,10 +412,14 @@ async function send(text, retry=false){
   try{
     let result=null;
     try{ result=await tryAI(history); }catch{ result=null; }
+    if(!result) try{ result=await tryBrowserAI(history); }catch{ result=null; }
     if(!result){
       await new Promise(r=>{ state.timer=setTimeout(r,700); });
       result=generateLocalAnswer(history);
     }
+    // пометим откуда ответ для подписи
+    if(result && browserReady && isBrowserAIEnabled() && !getAI()?.key) answer.browser = true;
+    if(result && getAI()?.key) answer.cloud = true;
     answer.content=result;
   }catch(error){
     answer.content=(answer.content?answer.content+'\n\n':'')+'Не удалось получить ответ. Попробуйте ещё раз.';
@@ -377,20 +439,61 @@ function stopAnswer(){
 
 /* ---------- Диалоги ---------- */
 function showDialog(title,html){ const m=$('#modal'); m.innerHTML=`<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Закрыть">${icon('close')}</button></div>${html}`; m.showModal(); }
+function browserAIStatus(){ if(browserReady) return 'ИИ в браузере готов ✓'; if(browserLoading) return 'ИИ скачивается…'; if(isBrowserAIEnabled()) return 'ИИ включается…'; return 'Без ключа — встроенный помощник'; }
+const AI_PRESETS = {
+  gemini: { base:'https://generativelanguage.googleapis.com', model:'gemini-2.0-flash', name:'Google Gemini — бесплатно, без карты' },
+  github: { base:'https://models.github.ai/inference', model:'openai/gpt-4o-mini', name:'GitHub Models — бесплатно' },
+  groq: { base:'https://api.groq.com/openai/v1', model:'llama-3.3-70b-versatile', name:'Groq — бесплатно' },
+  openrouter: { base:'https://openrouter.ai/api/v1', model:'google/gemma-2-9b-it:free', name:'OpenRouter — бесплатно' }
+};
 function settings(){
   const ai=getAI()||{};
   showDialog('Помощник, который рядом.', `
-    <div class="dialog-status"><span class="status-dot ready"></span><strong>Помощник готов</strong><span>Встроенный ответчик</span></div>
-    <p>Толк работает прямо в браузере, без сервера и интернета. Ответы даёт встроенный помощник по правилам безопасности — он не устанавливает личность звонящего и не проверяет ссылки по базам.</p>
+    <div class="dialog-status"><span class="status-dot ${browserReady?'ready':''}"></span><strong>${browserAIStatus()}</strong><span>${isBrowserAIEnabled() ? 'Работает без ключа, прямо у вас' : 'Можно включить ИИ без ключа'}</span></div>
+    <p>Толк работает прямо в браузере, без сервера. По умолчанию — встроенный помощник. Хочешь умнее — включи ИИ ниже.</p>
+
+    <div class="ai-box" style="border:2px solid #214c38;background:#e8f0de">
+      <strong>✨ Вариант 1 — без ключа (рекомендую для GitHub)</strong>
+      <p class="ai-hint">Английская модель SmolLM2 (HuggingFace, США) — знает русский, качается 1 раз (~900МБ) и работает у посетителя без регистраций. Идеально для GitHub Pages.</p>
+      <div id="browser-ai-progress-wrap" style="height:8px;background:#d5ddcc;border-radius:99px;overflow:hidden;margin:8px 0 ${isBrowserAIEnabled()?'8px':'0'};display:${isBrowserAIEnabled()?'block':'none'}"><div id="browser-ai-progress" style="height:100%;width:${browserReady?100:0}%;background:#214c38;transition:width .3s"></div></div>
+      <div id="browser-ai-text" style="font-size:12px;color:#5a6b4a;margin-bottom:10px;display:${isBrowserAIEnabled()?'block':'none'}">${browserReady?'Готов к работе':browserLoading?'Скачивание...':'Нажми включить'}</div>
+      <div class="dialog-buttons">
+        ${isBrowserAIEnabled()
+          ? `<button class="secondary-button" data-action="disable-browser-ai">Выключить ИИ браузера</button><span style="font-size:12px;color:#5a6b4a;align-self:center">${browserReady?'✓ Активен':browserLoading?'Качается...':'Включается...'}</span>`
+          : `<button class="send-button" data-action="enable-browser-ai">Включить ИИ без ключа</button>`
+        }
+      </div>
+    </div>
+
     <div class="ai-box">
-      <strong>Необязательный ИИ</strong>
-      <p class="ai-hint">Если хотите, подключите свой ключ OpenAI-совместимого API. Без ключа всё работает как обычно. Ключ хранится только в этом браузере.</p>
-      <label>API-ключ<input id="ai-key" type="password" autocomplete="off" placeholder="sk-…" value="${esc(ai.key||'')}"></label>
+      <strong>Вариант 2 — облачный (с бесплатным ключом)</strong>
+      <p class="ai-hint">Все варианты — английские компании, отлично говорят по-русски. Выбери пресет, вставь бесплатный ключ и сохрани.</p>
+      <div class="ai-presets" style="display:flex;flex-wrap:wrap;gap:8px;margin:10px 0">
+        <button class="secondary-button" data-preset="gemini" style="flex:1 1 130px">Google Gemini ⭐</button>
+        <button class="secondary-button" data-preset="github" style="flex:1 1 130px">GitHub Models</button>
+        <button class="secondary-button" data-preset="groq" style="flex:1 1 130px">Groq</button>
+        <button class="secondary-button" data-preset="openrouter" style="flex:1 1 130px">OpenRouter</button>
+      </div>
+      <label>API-ключ<input id="ai-key" type="password" autocomplete="off" placeholder="sk-…  (получи на сайте провайдера)" value="${esc(ai.key||'')}"></label>
       <label>Адрес API<input id="ai-base" type="text" placeholder="https://api.openai.com/v1" value="${esc(ai.base||'https://api.openai.com/v1')}"></label>
       <label>Модель<input id="ai-model" type="text" placeholder="gpt-4o-mini" value="${esc(ai.model||'gpt-4o-mini')}"></label>
+      <p class="ai-hint" style="margin-top:8px"><b>Где взять бесплатный ключ без карты:</b><br>• <b>Gemini</b> — aistudio.google.com → Get API key (1 клик, без карты, лимит огромный)<br>• <b>GitHub Models</b> — github.com/settings/tokens → Developers settings → Personal access tokens (бесплатно с аккаунтом GitHub)<br>• <b>Groq / OpenRouter</b> — console.groq.com или openrouter.ai → Create key (без карты)</p>
       <div class="dialog-buttons"><button class="send-button" data-action="save-ai">Сохранить</button><button class="secondary-button" data-action="clear-ai">Отключить ИИ</button></div>
     </div>
     <div class="dialog-buttons"><button class="secondary-button" data-action="privacy">${icon('lock')}О данных</button><button class="secondary-button" data-action="clear">${icon('trash')}Удалить разборы</button></div>`);
+  document.querySelectorAll('[data-preset]').forEach(b=> b.addEventListener('click', ()=>{
+    const p = AI_PRESETS[b.dataset.preset]; if(!p) return;
+    document.getElementById('ai-base').value = p.base;
+    document.getElementById('ai-model').value = p.model;
+    toast(p.name+' пресет выбран — вставь ключ и сохрани');
+  }));
+  // браузерный ИИ — кнопки внутри диалога
+  document.querySelector('[data-action=\"enable-browser-ai\"]')?.addEventListener('click', ()=>{
+    localStorage.setItem(BROWSER_AI_STORE,'1'); toast('Включаю ИИ без ключа...'); $('#modal').close(); initBrowserAI(); render();
+  });
+  document.querySelector('[data-action=\"disable-browser-ai\"]')?.addEventListener('click', ()=>{
+    localStorage.removeItem(BROWSER_AI_STORE); browserReady=false; browserEngine=null; toast('ИИ браузера выключен'); $('#modal').close(); render();
+  });
 }
 document.addEventListener('click',e=>{
   const skip=e.target.closest('.skip-link'); if(skip){e.preventDefault(); $('#main').focus(); return;}
