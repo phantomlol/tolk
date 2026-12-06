@@ -271,13 +271,35 @@ ${police ? 'Если дело действительно существует, �
 Напишите, что именно говорят или предлагают, — и я подскажу конкретный следующий шаг.`;
 }
 
-/* ---------- ИИ в браузере — без ключа, без регистрации (Variant 1) ---------- */
+/* ---------- ИИ браузера посетителя — 2 способа без ключа ---------- */
 const BROWSER_AI_STORE = 'tolk-browser-ai';
-const BROWSER_MODEL = 'SmolLM2-1.7B-Instruct-q4f16_1-MLC'; // Microsoft/English, знает русский, ~900MB, быстрый. Можно заменить на Phi-3-mini-4k-instruct-q4f16_1-MLC
+const BROWSER_MODEL = 'SmolLM2-1.7B-Instruct-q4f16_1-MLC'; // English, знает русский, ~900МБ. Можно: Phi-3-mini-4k-instruct-q4f16_1-MLC
 let browserEngine = null, browserReady = false, browserLoading = false;
 function isBrowserAIEnabled(){ try{ return localStorage.getItem(BROWSER_AI_STORE)==='1'; }catch{ return false; } }
+// 1) Встроенный ИИ браузера (Chrome 126+ Gemini Nano / Edge) — мгновенно, без скачивания
+async function tryBuiltInAI(messages){
+  try{
+    const ai = self.ai || self.LanguageModel || navigator.ai;
+    if(!ai) return null;
+    const sys = 'You are Tolk, calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
+    const hist = messages.filter(m=>!m.error).slice(-10).map(m=> (m.role==='user'?'Пользователь: ':'Помощник: ')+m.content).join('\\n');
+    let session=null;
+    if(ai.languageModel?.create) session=await ai.languageModel.create({systemPrompt: sys, initialPrompts:[{role:'system',content:sys}]});
+    else if(ai.assistant?.create) session=await ai.assistant.create({systemPrompt: sys});
+    else if(ai.createTextSession) session=await ai.createTextSession({systemPrompt: sys});
+    if(!session) return null;
+    const prompt = hist + '\\nОтветь по-русски, коротко и по шагам.';
+    const res = session.prompt ? await session.prompt(prompt) : await session.promptStreaming(prompt);
+    const txt = typeof res==='string'?res: (res?.toString()||'');
+    if(txt) { browserReady=true; return txt.trim(); }
+  }catch(e){ /* нет встроенного */ }
+  return null;
+}
 async function initBrowserAI(){
   if(browserReady || browserLoading) return;
+  // пробуем встроенный сначала
+  const builtin = await tryBuiltInAI([{role:'user',content:'привет'}]);
+  if(builtin){ browserReady=true; toast('Использую встроенный ИИ браузера ✓'); return; }
   browserLoading = true;
   toast('Скачиваю ИИ в браузер (~900МБ, 1 раз)...');
   try{
@@ -300,9 +322,12 @@ async function initBrowserAI(){
 }
 async function tryBrowserAI(messages){
   if(!isBrowserAIEnabled()) return null;
+  // 1 — пробуем встроенный ИИ (Chrome/Edge), 2 — загружаемый
+  const builtin = await tryBuiltInAI(messages);
+  if(builtin) return builtin;
   if(!browserReady){
     if(!browserLoading) initBrowserAI();
-    return null; // пока качается — ответит локальный помощник, в след. сообщении уже ИИ
+    return null;
   }
   const sys = 'You are Tolk, a calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
   const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role,content:m.content}));
