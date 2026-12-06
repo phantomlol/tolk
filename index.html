@@ -8,7 +8,7 @@
   <title>Толк — помощник против мошенников</title>
   <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
-  <script type="importmap">{"imports":{"@mlc-ai/web-llm":"https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/lib/index.min.js"}}</script>
+  <script src="https://js.puter.com/v2/"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">К содержимому</a>
@@ -271,12 +271,23 @@ ${police ? 'Если дело действительно существует, �
 Напишите, что именно говорят или предлагают, — и я подскажу конкретный следующий шаг.`;
 }
 
-/* ---------- ИИ браузера посетителя — 2 способа без ключа ---------- */
+/* ---------- ИИ без ключа — 2 варианта: Puter (сразу) + встроенный Chrome ---------- */
 const BROWSER_AI_STORE = 'tolk-browser-ai';
-const BROWSER_MODEL = 'SmolLM2-1.7B-Instruct-q4f16_1-MLC'; // English, знает русский, ~900МБ. Можно: Phi-3-mini-4k-instruct-q4f16_1-MLC
-let browserEngine = null, browserReady = false, browserLoading = false;
-function isBrowserAIEnabled(){ try{ return localStorage.getItem(BROWSER_AI_STORE)==='1'; }catch{ return false; } }
-// 1) Встроенный ИИ браузера (Chrome 126+ Gemini Nano / Edge) — мгновенно, без скачивания
+let browserReady = !!window.puter; // puter готов сразу
+let browserLoading = false;
+function isBrowserAIEnabled(){ try{ return localStorage.getItem(BROWSER_AI_STORE)!=='0'; }catch{ return true; } } // ВКЛ по умолчанию
+// 1) Puter.js — бесплатный GPT без ключа/регистрации, работает на GitHub Pages
+async function tryPuterAI(messages){
+  if(!isBrowserAIEnabled()) return null;
+  if(!window.puter?.ai?.chat) return null;
+  const sys = 'You are Tolk, calm anti-scam helper from USA (English company), you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords/card numbers.';
+  const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role, content:m.content}));
+  const res = await puter.ai.chat([{role:'system',content:sys}, ...hist], {model:'gpt-4o-mini'});
+  const txt = res?.message?.content || res?.toString?.() || '';
+  if(txt) return txt.trim();
+  return null;
+}
+// 2) Встроенный ИИ браузера (Chrome Gemini Nano) — мгновенно
 async function tryBuiltInAI(messages){
   try{
     const ai = self.ai || self.LanguageModel || navigator.ai;
@@ -284,58 +295,29 @@ async function tryBuiltInAI(messages){
     const sys = 'You are Tolk, calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
     const hist = messages.filter(m=>!m.error).slice(-10).map(m=> (m.role==='user'?'Пользователь: ':'Помощник: ')+m.content).join('\\n');
     let session=null;
-    if(ai.languageModel?.create) session=await ai.languageModel.create({systemPrompt: sys, initialPrompts:[{role:'system',content:sys}]});
+    if(ai.languageModel?.create) session=await ai.languageModel.create({systemPrompt: sys});
     else if(ai.assistant?.create) session=await ai.assistant.create({systemPrompt: sys});
     else if(ai.createTextSession) session=await ai.createTextSession({systemPrompt: sys});
     if(!session) return null;
     const prompt = hist + '\\nОтветь по-русски, коротко и по шагам.';
     const res = session.prompt ? await session.prompt(prompt) : await session.promptStreaming(prompt);
     const txt = typeof res==='string'?res: (res?.toString()||'');
-    if(txt) { browserReady=true; return txt.trim(); }
-  }catch(e){ /* нет встроенного */ }
+    if(txt) return txt.trim();
+  }catch(e){}
   return null;
 }
-async function initBrowserAI(){
-  if(browserReady || browserLoading) return;
-  // пробуем встроенный сначала
-  const builtin = await tryBuiltInAI([{role:'user',content:'привет'}]);
-  if(builtin){ browserReady=true; toast('Использую встроенный ИИ браузера ✓'); return; }
-  browserLoading = true;
-  toast('Скачиваю ИИ в браузер (~900МБ, 1 раз)...');
-  try{
-    const { CreateMLCEngine } = await import('@mlc-ai/web-llm');
-    browserEngine = await CreateMLCEngine(BROWSER_MODEL, {
-      initProgressCallback: p => {
-        const pct = Math.round((p.progress||0)*100);
-        const bar = document.getElementById('browser-ai-progress');
-        const txt = document.getElementById('browser-ai-text');
-        if(bar) bar.style.width = pct+'%';
-        if(txt) txt.textContent = p.text || ('Загрузка '+pct+'%');
-        if(pct>=100) toast('ИИ готов — теперь отвечает умно без ключа!');
-      }
-    });
-    browserReady = true; toast('ИИ в браузере готов ✓');
-  }catch(e){
-    toast('Не удалось загрузить ИИ браузера. Работает встроенный помощник.');
-    console.error(e);
-  }finally{ browserLoading=false; render(); }
-}
+async function initBrowserAI(){} // больше не нужен download
 async function tryBrowserAI(messages){
   if(!isBrowserAIEnabled()) return null;
-  // 1 — пробуем встроенный ИИ (Chrome/Edge), 2 — загружаемый
-  const builtin = await tryBuiltInAI(messages);
-  if(builtin) return builtin;
-  if(!browserReady){
-    if(!browserLoading) initBrowserAI();
-    return null;
-  }
+  // пробуем сначала Puter (без скачки), потом встроенный
+  try{ const a=await tryPuterAI(messages); if(a) return a; }catch(e){ console.warn('puter fail',e); }
+  try{ const b=await tryBuiltInAI(messages); if(b) return b; }catch(e){}
   const sys = 'You are Tolk, a calm anti-scam helper from USA, you know Russian perfectly. Always answer in Russian. Be short, step-by-step: what to do now, what NOT to do, when to contact bank/police. Never ask for codes/passwords.';
   const hist = messages.filter(m=>!m.error).slice(-10).map(m=>({role:m.role,content:m.content}));
   const res = await browserEngine.chat.completions.create({ messages:[{role:'system',content:sys},...hist], temperature:0.4, max_tokens:600 });
   return res?.choices?.[0]?.message?.content?.trim() || null;
 }
-// Автозапуск если включал раньше
-if(isBrowserAIEnabled()) setTimeout(initBrowserAI, 1200);
+// Автозапуск — теперь вкл по умолчанию, puter готов сразу
 
 /* ---------- Необязательный облачный ИИ (с ключом) ---------- */
 const AI_STORE = 'tolk-ai-settings';
@@ -436,8 +418,8 @@ async function send(text, retry=false){
   requestAnimationFrame(()=>$('.first-aid')?.scrollIntoView({behavior:'smooth',block:'center'}));
   try{
     let result=null;
-    try{ result=await tryAI(history); }catch{ result=null; }
-    if(!result) try{ result=await tryBrowserAI(history); }catch{ result=null; }
+    try{ result=await tryBrowserAI(history); }catch(e){ console.warn(e); }
+    if(!result) try{ result=await tryAI(history); }catch{ result=null; }
     if(!result){
       await new Promise(r=>{ state.timer=setTimeout(r,700); });
       result=generateLocalAnswer(history);
@@ -464,7 +446,7 @@ function stopAnswer(){
 
 /* ---------- Диалоги ---------- */
 function showDialog(title,html){ const m=$('#modal'); m.innerHTML=`<div class="dialog-heading"><h2>${title}</h2><button class="icon-button" data-action="close-dialog" aria-label="Закрыть">${icon('close')}</button></div>${html}`; m.showModal(); }
-function browserAIStatus(){ if(browserReady) return 'ИИ в браузере готов ✓'; if(browserLoading) return 'ИИ скачивается…'; if(isBrowserAIEnabled()) return 'ИИ включается…'; return 'Без ключа — встроенный помощник'; }
+function browserAIStatus(){ if(window.puter?.ai) return 'ИИ без ключа готов ✓ (Puter + встроенный)'; if(isBrowserAIEnabled()) return 'ИИ в браузере включен'; return 'ИИ выключен — встроенный помощник'; }
 const AI_PRESETS = {
   gemini: { base:'https://generativelanguage.googleapis.com', model:'gemini-2.0-flash', name:'Google Gemini — бесплатно, без карты' },
   github: { base:'https://models.github.ai/inference', model:'openai/gpt-4o-mini', name:'GitHub Models — бесплатно' },
@@ -478,13 +460,12 @@ function settings(){
     <p>Толк работает прямо в браузере, без сервера. По умолчанию — встроенный помощник. Хочешь умнее — включи ИИ ниже.</p>
 
     <div class="ai-box" style="border:2px solid #214c38;background:#e8f0de">
-      <strong>✨ Вариант 1 — без ключа (рекомендую для GitHub)</strong>
-      <p class="ai-hint">Английская модель SmolLM2 (HuggingFace, США) — знает русский, качается 1 раз (~900МБ) и работает у посетителя без регистраций. Идеально для GitHub Pages.</p>
-      <div id="browser-ai-progress-wrap" style="height:8px;background:#d5ddcc;border-radius:99px;overflow:hidden;margin:8px 0 ${isBrowserAIEnabled()?'8px':'0'};display:${isBrowserAIEnabled()?'block':'none'}"><div id="browser-ai-progress" style="height:100%;width:${browserReady?100:0}%;background:#214c38;transition:width .3s"></div></div>
-      <div id="browser-ai-text" style="font-size:12px;color:#5a6b4a;margin-bottom:10px;display:${isBrowserAIEnabled()?'block':'none'}">${browserReady?'Готов к работе':browserLoading?'Скачивание...':'Нажми включить'}</div>
+      <strong>✨ Вариант 1 — без ключа (работает сразу)</strong>
+      <p class="ai-hint">Английский ИИ (США) через Puter.js — без скачивания, без регистрации, без ключа. Работает прямо в браузере посетителя. Знает русский идеально (gpt-4o-mini).</p>
+      <div style="font-size:12px;color:#5a6b4a;margin:8px 0">Статус: <b>${window.puter?.ai ? 'готов ✓' : 'загрузка...'}</b> ${isBrowserAIEnabled()?'включен':'выключен'}</div>
       <div class="dialog-buttons">
         ${isBrowserAIEnabled()
-          ? `<button class="secondary-button" data-action="disable-browser-ai">Выключить ИИ браузера</button><span style="font-size:12px;color:#5a6b4a;align-self:center">${browserReady?'✓ Активен':browserLoading?'Качается...':'Включается...'}</span>`
+          ? `<button class="secondary-button" data-action="disable-browser-ai">Выключить ИИ браузера</button><span style="font-size:12px;color:#5a6b4a;align-self:center">✓ Активен без скачки</span>`
           : `<button class="send-button" data-action="enable-browser-ai">Включить ИИ без ключа</button>`
         }
       </div>

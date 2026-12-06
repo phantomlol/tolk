@@ -14,3 +14,5 @@
 .ai-box label{display:block;font-size:12px;color:#7b896d;margin-bottom:10px}
 .ai-box input{display:block;width:100%;margin-top:5px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;font:inherit;font-size:14px;color:var(--ink)}
 .ai-box input:focus{outline:2px solid #6c8f4e;outline-offset:2px}
+#browser-ai-progress-wrap{height:8px;background:#d5ddcc;border-radius:99px;overflow:hidden}
+#browser-ai-progress{height:100%;background:#214c38;transition:width .3s}
